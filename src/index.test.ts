@@ -108,8 +108,8 @@ describe("key-files reader", () => {
 // ---------------------------------------------------------------------------
 
 describe("context-builder", () => {
-  it("produces a non-empty context string", async () => {
-    const { buildContextString } = await import("../src/prompter/context-builder.ts");
+  it("produces a summary string", async () => {
+    const { summarizeContext } = await import("../src/prompter/context-builder.ts");
     const mockCtx = {
       projectRoot: "/tmp/test",
       indexedAt: Date.now(),
@@ -140,12 +140,11 @@ describe("context-builder", () => {
       ],
     };
 
-    const result = buildContextString(mockCtx);
+    const result = summarizeContext(mockCtx);
     expect(result).toContain("my-project");
     expect(result).toContain("TypeScript");
-    expect(result).toContain("React");
-    expect(result).toContain("src/auth/index.ts");
-    expect(result.length).toBeGreaterThan(100);
+    expect(result).toContain("42 files");
+    expect(result).toContain("1 relevant");
   });
 });
 

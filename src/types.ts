@@ -38,6 +38,10 @@ export const PluginConfigSchema = z.object({
   defaultMaxSuggestions: z.number().optional().default(3),
   /** When true, inject a compact selection prompt instead of all suggestions, enabling the promptimize.pick tool */
   interactivePicker: z.boolean().optional().default(false),
+  /** Enable LLM-powered suggestion enhancement via child session (2s timeout, template fallback) */
+  llmSuggestions: z.boolean().optional().default(true),
+  /** Max milliseconds to wait for LLM suggestion enhancement before falling back to templates */
+  llmTimeout: z.number().int().min(500).max(10_000).optional().default(2000),
 });
 
 export type PluginConfig = z.infer<typeof PluginConfigSchema>;

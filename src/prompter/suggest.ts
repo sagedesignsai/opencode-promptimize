@@ -1,24 +1,45 @@
 import type { CodebaseContext, PromptSuggestion, SuggestionResult, PluginConfig } from "../types";
+import { generateLLMSuggestions } from "./llm-suggest";
 
 // ---------------------------------------------------------------------------
-// Template-based suggestion generator
+// Suggestion generator — LLM-first with template fallback
 // ---------------------------------------------------------------------------
 
 /**
- * Generates N refined, codebase-aware prompts based on the user's original
- * intent and the codebase context. Uses template heuristics rather than LLM
- * calls, keeping the plugin self-contained and avoiding non-existent SDK APIs.
+ * Generates N refined, codebase-aware prompts.
+ * 
+ * When llmSuggestions is enabled, attempts LLM enhancement via a child session
+ * with a 2s timeout. Falls back to template suggestions on any failure.
  */
 export async function generateSuggestions(
   userPrompt: string,
   codebaseCtx: CodebaseContext,
   suggestionCount: number,
-  recentHistory?: string[],
+  recentHistory: string[],
+  config: PluginConfig,
+  client: any,       // SDK client from PluginInput
+  sessionID: string,
   agentProfile?: { maxSuggestions?: number; focus?: string }
 ): Promise<SuggestionResult> {
-  // Use agent profile maxSuggestions to cap, falling back to config value
   const effectiveCount = agentProfile?.maxSuggestions ?? suggestionCount ?? 3;
 
+  // Try LLM enhancement first
+  if (config.llmSuggestions) {
+    const llmResult = await generateLLMSuggestions(
+      userPrompt,
+      codebaseCtx,
+      effectiveCount,
+      recentHistory,
+      config,
+      client,
+      sessionID
+    );
+    if (llmResult && llmResult.length > 0) {
+      return { suggestions: llmResult, context: codebaseCtx };
+    }
+  }
+
+  // Fallback: template suggestions
   const suggestions = generateTemplateSuggestions(
     userPrompt,
     codebaseCtx,
@@ -29,7 +50,7 @@ export async function generateSuggestions(
 }
 
 // ---------------------------------------------------------------------------
-// Template suggestion engine
+// Template suggestion engine (fallback)
 // ---------------------------------------------------------------------------
 
 function generateTemplateSuggestions(

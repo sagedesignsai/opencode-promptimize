@@ -121,6 +121,9 @@ export function createChatMessageHook(
         codebaseCtx,
         config.suggestions,
         recentHistory,
+        config,
+        ctx.client,
+        sessionId,
         agentProfile
       );
 

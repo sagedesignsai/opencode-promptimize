@@ -1,0 +1,34 @@
+{
+  "metadata": {
+    "version": "1.0.0",
+    "last_run": "2026-07-24T06:59:19.272Z",
+    "root": "/home/sage/Documents/development/opencode-promptimize",
+    "include_patterns": [
+      "src/**/*.ts"
+    ],
+    "exclude_patterns": [
+      "**/*.test.ts",
+      "dist/**",
+      "node_modules/**",
+      "src/assets/**"
+    ],
+    "exceptions": []
+  },
+  "file_hashes": {
+    "src/analyzer/file-tree.ts": "211234a4674e79a9df339160a8b3cac2",
+    "src/analyzer/key-files.ts": "01d00fdc8ffa3c4317ab408d55c0cd97",
+    "src/analyzer/qdrant.ts": "e65579f294f3ca28ec42f5124d7ca43f",
+    "src/analyzer/relevance.ts": "de8b3bf0856871d85bb4e6488de799a0",
+    "src/cache.ts": "b40631510724f5261878d6493f5aa19c",
+    "src/index.ts": "9fba3041d36bc9aff693b84a8637becf",
+    "src/prompter/context-builder.ts": "6feebe748a1c77267aa4f7dc22f954bb",
+    "src/prompter/suggest.ts": "dbc40cbd3b8cf8d3f58a3ed64171e189",
+    "src/types.ts": "40461b758d13cd0ecf338da070cfa844"
+  },
+  "folder_hashes": {
+    ".": "",
+    "src": "2ddf14665a3b52c4eba19c76e64f96b6",
+    "src/analyzer": "b2369fa568e398fd58a861dad6590c71",
+    "src/prompter": "649c7be2b701b3f8cf2597d807316b85"
+  }
+}

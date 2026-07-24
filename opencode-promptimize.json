@@ -1,0 +1,13 @@
+{
+  "suggestions": 3,
+  "scanDepth": 5,
+  "maxFileSize": 50000,
+  "maxContextChars": 8000,
+  "firstMessageOnly": true,
+  "skipIfAlreadySpecific": true,
+  "qdrant": {
+    "enabled": "auto",
+    "url": "http://localhost:6333",
+    "collectionPrefix": "opencode-promptimize"
+  }
+}

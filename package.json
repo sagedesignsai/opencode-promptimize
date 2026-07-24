@@ -1,0 +1,58 @@
+{
+  "name": "opencode-promptimize",
+  "version": "0.1.0",
+  "description": "An opencode plugin that intercepts your initial prompt, understands your codebase, and suggests highly focused, agent-engineered prompts.",
+  "type": "module",
+  "main": "dist/index.js",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "bun build src/index.ts --outdir dist --target bun --format esm --sourcemap=external",
+    "build:watch": "bun build src/index.ts --outdir dist --target bun --format esm --watch",
+    "test": "bun test",
+    "prepublishOnly": "bun run build",
+    "typecheck": "tsc --noEmit",
+    "dev": "bun run build:watch"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "prompt-engineering",
+    "ai",
+    "coding-agent"
+  ],
+  "author": "",
+  "license": "MIT",
+  "peerDependencies": {
+    "@opencode-ai/plugin": "*"
+  },
+  "dependencies": {
+    "ignore": "^6.0.2",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "latest",
+    "@types/bun": "latest",
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "bun": ">=1.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YOUR_USERNAME/opencode-promptimize"
+  },
+  "bugs": {
+    "url": "https://github.com/YOUR_USERNAME/opencode-promptimize/issues"
+  },
+  "homepage": "https://github.com/YOUR_USERNAME/opencode-promptimize#readme"
+}

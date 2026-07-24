@@ -175,6 +175,152 @@ describe("cache", () => {
 });
 
 // ---------------------------------------------------------------------------
+// LLM suggestion engine tests
+// ---------------------------------------------------------------------------
+
+describe("LLM suggestion engine", () => {
+  describe("parseSuggestionsJSON", () => {
+    it("parses valid JSON array", async () => {
+      const { parseSuggestionsJSON } = await import("../src/prompter/llm-suggest.ts");
+      const input = JSON.stringify([
+        { title: "Fix auth", prompt: "Fix the login flow in src/auth/login.ts", rationale: "Auth is broken" },
+        { title: "Add tests", prompt: "Add integration tests for auth", rationale: "No tests exist" },
+      ]);
+      const result = parseSuggestionsJSON(input, 3);
+      expect(result).not.toBeNull();
+      expect(result!.length).toBe(2);
+      expect(result![0].title).toBe("Fix auth");
+      expect(result![1].prompt).toBe("Add integration tests for auth");
+    });
+
+    it("extracts JSON from markdown fences", async () => {
+      const { parseSuggestionsJSON } = await import("../src/prompter/llm-suggest.ts");
+      const input = 'Here are suggestions:\n```json\n[{"title": "Test", "prompt": "Do test", "rationale": "Reason"}]\n```';
+      const result = parseSuggestionsJSON(input, 3);
+      expect(result).not.toBeNull();
+      expect(result!.length).toBe(1);
+      expect(result![0].title).toBe("Test");
+    });
+
+    it("returns null for invalid input", async () => {
+      const { parseSuggestionsJSON } = await import("../src/prompter/llm-suggest.ts");
+      expect(parseSuggestionsJSON("not json at all", 3)).toBeNull();
+    });
+
+    it("returns null for objects missing required fields", async () => {
+      const { parseSuggestionsJSON } = await import("../src/prompter/llm-suggest.ts");
+      const input = JSON.stringify([{ title: "Missing prompt field" }]);
+      expect(parseSuggestionsJSON(input, 1)).toBeNull();
+    });
+
+    it("truncates to expected count", async () => {
+      const { parseSuggestionsJSON } = await import("../src/prompter/llm-suggest.ts");
+      const input = JSON.stringify([
+        { title: "A", prompt: "pa", rationale: "ra" },
+        { title: "B", prompt: "pb", rationale: "rb" },
+        { title: "C", prompt: "pc", rationale: "rc" },
+      ]);
+      const result = parseSuggestionsJSON(input, 2);
+      expect(result!.length).toBe(2);
+    });
+  });
+
+  describe("generateSuggestions fallback", () => {
+    const mockCtx = {
+      projectRoot: "/tmp/test",
+      indexedAt: Date.now(),
+      filetree: {
+        rootDir: "/tmp/test",
+        totalFiles: 42,
+        totalDirs: 8,
+        topDirs: ["src", "tests"],
+        languageStats: [{ language: "TypeScript", extension: "ts", count: 30 }],
+        hasSrcDir: true,
+        hasTestDir: true,
+        configFiles: ["package.json"],
+      },
+      keyFiles: {
+        projectName: "test-project",
+        projectDescription: "A test",
+        techStack: ["TypeScript", "React"],
+        dependencies: ["react"],
+        devDependencies: ["typescript"],
+        scripts: { build: "tsc" },
+        rawExcerpts: {},
+      },
+      relevantFiles: [
+        { path: "src/auth/login.ts", reason: "Path contains 'auth'" },
+      ],
+    };
+
+    const defaultConfig = {
+      suggestions: 3,
+      scanDepth: 5,
+      maxFileSize: 50000,
+      maxContextChars: 8000,
+      firstMessageOnly: true,
+      qdrant: { enabled: "never" as const, url: "http://localhost:6333", collectionPrefix: "test" },
+      skipIfAlreadySpecific: true,
+      suggestionModel: undefined,
+      agentProfiles: {},
+      defaultMaxSuggestions: 3,
+      interactivePicker: false,
+      llmSuggestions: false,
+      llmTimeout: 2000,
+    };
+
+    it("uses templates when llmSuggestions is false", async () => {
+      const { generateSuggestions } = await import("../src/prompter/suggest.ts");
+      const result = await generateSuggestions(
+        "fix the auth bug",
+        mockCtx,
+        3,
+        [],
+        { ...defaultConfig, llmSuggestions: false },
+        null as any,
+        "test-session"
+      );
+      expect(result.suggestions.length).toBeGreaterThan(0);
+      expect(result.suggestions.length).toBeLessThanOrEqual(3);
+      expect(result.suggestions[0].prompt).toContain("test-project");
+    });
+
+    it("respects agent profile maxSuggestions", async () => {
+      const { generateSuggestions } = await import("../src/prompter/suggest.ts");
+      const result = await generateSuggestions(
+        "fix the auth",
+        mockCtx,
+        3,
+        [],
+        { ...defaultConfig, llmSuggestions: false },
+        null as any,
+        "test-session",
+        { maxSuggestions: 1 }
+      );
+      expect(result.suggestions.length).toBe(1);
+    });
+
+    it("includes relevant file paths in suggestions", async () => {
+      const { generateSuggestions } = await import("../src/prompter/suggest.ts");
+      const result = await generateSuggestions(
+        "fix auth",
+        mockCtx,
+        3,
+        [],
+        { ...defaultConfig, llmSuggestions: false },
+        null as any,
+        "test-session"
+      );
+      // At least one suggestion should mention the relevant file
+      const hasRelevantFile = result.suggestions.some(s =>
+        s.prompt.includes("src/auth/login.ts")
+      );
+      expect(hasRelevantFile).toBe(true);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Relevance search tests  
 // ---------------------------------------------------------------------------
 

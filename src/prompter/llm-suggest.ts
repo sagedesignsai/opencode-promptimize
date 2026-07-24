@@ -141,7 +141,7 @@ function extractResponseText(response: any): string | null {
   return null;
 }
 
-function parseSuggestionsJSON(text: string, expectedCount: number): PromptSuggestion[] | null {
+export function parseSuggestionsJSON(text: string, expectedCount: number): PromptSuggestion[] | null {
   try {
     // Try direct JSON parse first
     const parsed = JSON.parse(text);

@@ -27,8 +27,10 @@ export const PluginConfigSchema = z.object({
   qdrant: QdrantConfigSchema.default({}),
   /** Skip suggestion if user prompt already contains file paths */
   skipIfAlreadySpecific: z.boolean().default(true),
-  /** Model to use for suggestion generation (e.g. "anthropic/claude-haiku-3"). Falls back to current model if not set. */
+  /** Model for LLM suggestion enhancement (format: "providerID/modelID"). Falls back to auto-detected free model if not set. */
   suggestionModel: z.string().optional(),
+  /** When true, auto-detect available free models (opencode/*, google/*, groq/*) before falling back to paid models */
+  autoDetectFreeModels: z.boolean().optional().default(true),
   /** Agent-specific profiles that tailor suggestion behavior per agent */
   agentProfiles: z.record(z.string(), z.object({
     maxSuggestions: z.number().optional(),

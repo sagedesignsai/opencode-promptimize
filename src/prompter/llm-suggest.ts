@@ -4,7 +4,22 @@ import type { CodebaseContext, PromptSuggestion, PluginConfig } from "../types";
 // LLM-powered suggestion enhancement via child session
 // ---------------------------------------------------------------------------
 
-const DEFAULT_MODEL = { providerID: "anthropic", modelID: "claude-3-5-haiku" };
+/**
+ * Free models available on OpenCode Zen (no API key required).
+ * Checked in priority order when autoDetectFreeModels is enabled.
+ * @see https://opencode.ai/docs/models/
+ */
+const FREE_MODEL_PRIORITY: Array<{ providerID: string; modelID: string }> = [
+  { providerID: "opencode", modelID: "big-pickle" },
+  { providerID: "opencode", modelID: "gpt-5-nano" },
+  { providerID: "opencode", modelID: "nemotron-3-super-free" },
+  { providerID: "opencode", modelID: "mimo-v2-pro-free" },
+  { providerID: "google", modelID: "gemini-2.5-flash" },
+  { providerID: "groq", modelID: "llama-3.1-8b-instant" },
+];
+
+/** Last-resort fallback when no free model is detected */
+const FALLBACK_MODEL = { providerID: "opencode", modelID: "big-pickle" };
 
 /**
  * Attempts to generate suggestions using an LLM child session.
@@ -23,17 +38,17 @@ export async function generateLLMSuggestions(
   let childSessionId: string | null = null;
 
   try {
-    // 1. Create ephemeral child session
+    // 1. Resolve model (user config → auto-detect free → fallback)
+    const model = await resolveModel(config, client);
+
+    // 2. Create ephemeral child session
     const createResp = await client.session.create({
       body: { parentID: sessionID, title: "promptimize-suggest" },
     });
     childSessionId = createResp.data.id;
 
-    // 2. Build the prompt
+    // 3. Build the prompt
     const promptText = buildPrompt(userPrompt, codebaseCtx, suggestionCount, recentHistory);
-
-    // 3. Parse model config: "providerID/modelID" or use default
-    const model = parseModelConfig(config.suggestionModel);
 
     // 4. Call LLM with hard timeout
     const response = await withTimeout(
@@ -185,18 +200,87 @@ function normalizeSuggestions(raw: any[], expectedCount: number): PromptSuggesti
 }
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Model resolution
 // ---------------------------------------------------------------------------
 
-function parseModelConfig(modelStr?: string): { providerID: string; modelID: string } {
-  if (!modelStr) return DEFAULT_MODEL;
-  // Format: "providerID/modelID" or just "modelID"
+function parseModelConfig(modelStr?: string): { providerID: string; modelID: string } | null {
+  if (!modelStr) return null;
   const parts = modelStr.split("/");
   if (parts.length === 2) {
     return { providerID: parts[0]!, modelID: parts[1]! };
   }
-  return { providerID: DEFAULT_MODEL.providerID, modelID: modelStr };
+  // Just a model ID without provider — assume opencode provider
+  return { providerID: "opencode", modelID: modelStr };
 }
+
+/**
+ * Resolve which model to use for LLM suggestions.
+ *
+ * Priority:
+ *   1. User-configured `suggestionModel` (explicit override)
+ *   2. Auto-detected free model (if `autoDetectFreeModels` is enabled)
+ *   3. Fallback free model (opencode/big-pickle — no API key needed)
+ */
+async function resolveModel(
+  config: PluginConfig,
+  client: any
+): Promise<{ providerID: string; modelID: string }> {
+  // 1. Explicit user config wins always
+  const explicit = parseModelConfig(config.suggestionModel);
+  if (explicit) return explicit;
+
+  // 2. Auto-detect a free model from available providers
+  if (config.autoDetectFreeModels) {
+    const detected = await detectFreeModel(client);
+    if (detected) return detected;
+  }
+
+  // 3. Default free model (works after `opencode auth login --provider zen`)
+  return FALLBACK_MODEL;
+}
+
+/**
+ * Probe available providers and return the first free model that exists.
+ * Silent on any error — auto-detection is best-effort.
+ */
+async function detectFreeModel(
+  client: any
+): Promise<{ providerID: string; modelID: string } | null> {
+  try {
+    const resp = await client.provider.list();
+    const providers = resp?.data ?? resp;
+    if (!Array.isArray(providers)) return null;
+
+    // Build a set of available "providerID/modelID" strings for O(1) lookup
+    const available = new Set<string>();
+    for (const p of providers) {
+      const pid = p.id ?? p.providerID;
+      const models = p.models ?? {};
+      if (typeof models === "object") {
+        for (const mid of Object.keys(models)) {
+          available.add(`${pid}/${mid}`);
+        }
+      }
+    }
+
+    // Return the first free model that's actually available
+    for (const candidate of FREE_MODEL_PRIORITY) {
+      if (available.has(`${candidate.providerID}/${candidate.modelID}`)) {
+        console.log(
+          `[opencode-promptimize] Auto-detected free model: ${candidate.providerID}/${candidate.modelID}`
+        );
+        return candidate;
+      }
+    }
+  } catch {
+    // Provider listing unavailable — fall through to default
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([

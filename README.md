@@ -6,7 +6,7 @@
   <img src="assets/logo.png" alt="opencode-promptimize logo" width="160" />
 </p>
 
-> 🎯 An [opencode](https://opencode.ai) plugin that understands your codebase and transforms vague prompts into highly focused, agent-engineered instructions.
+> An [opencode](https://opencode.ai) plugin that understands your codebase and transforms vague prompts into highly focused, agent-engineered instructions — entirely without LLM calls.
 
 [![npm](https://img.shields.io/npm/v/opencode-promptimize)](https://www.npmjs.com/package/opencode-promptimize)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -16,19 +16,19 @@
 
 When you type a vague prompt like `"add auth"`, this plugin:
 
-1. **Scans your codebase** — file structure, languages, dependencies, README
-2. **Finds relevant files** — keyword search (+ optional Qdrant semantic search)
-3. **Generates 3 refined prompts** using the same LLM you're already using — each referencing your actual file paths, patterns, and tech stack
+1. **Scans your codebase** — file structure, languages, dependencies, README, and key config files
+2. **Finds relevant files** — keyword search (+ optional Qdrant semantic search), respecting `.gitignore`
+3. **Generates 1–3 refined prompts** using a template-based suggestion engine that weaves in your actual file paths, tech stack, and project conventions — no external LLM call needed
 4. **Injects the suggestions** before your original request, giving the agent precise, actionable instructions
 
 **Before:**
 > *"add authentication"*
 
 **After (injected context):**
-> **Option 1: JWT Auth with Prisma User Model**
-> Add JWT-based authentication to the Express app in `src/server.ts`. Create a new `src/auth/` module with `login.ts` and `middleware.ts`. Use the existing `User` model in `prisma/schema.prisma`, follow the error-handling pattern in `src/api/users.ts`, and add auth routes under `/api/auth`. Do not modify existing routes.
+> **Option 1: Context-enriched original prompt**
+> In my-app (TypeScript, Express, React): add authentication. Follow existing patterns in the codebase. Key files: src/auth/login.ts, src/users.ts. Ensure changes are consistent with the project structure and conventions.
 >
-> **Option 2: Session-based Auth (existing pattern)**  
+> **Option 2: Targeted add authentication**
 > ...
 
 ---
@@ -58,162 +58,79 @@ cp -r /path/to/opencode-promptimize ~/.config/opencode/plugins/
 
 ---
 
+## Features
+
+- **Template-Based Suggestion Engine** — Generates codebase-aware prompts using 3 strategies (context-enriched, targeted, architecture-first) with zero LLM calls. [Details](docs/features.md#template-based-suggestion-engine)
+- **Agent-Aware Tailoring** — Adapts suggestion count and focus mode per agent (implementation, review, architecture, exploration). [Details](docs/features.md#agent-aware-tailoring)
+- **Interactive Picker** — Compact selection mode via the `promptimize.pick` tool instead of injecting all suggestions inline. [Details](docs/features.md#interactive-picker)
+- **Custom Tools** — `promptimize` (full codebase scan) and `promptimize.pick` (select a suggestion by number). [Details](docs/features.md#custom-tools)
+- **Toast Notifications** — Non-blocking TUI feedback after suggestions are injected.
+- **Shell Environment Injection** — Injects `PROMPTIMIZE_PROJECT_ROOT` and `PROMPTIMIZE_SESSION_ID` into agent shell commands.
+- **Session Compacting** — Preserves project context after session compaction.
+- **Dual-Layer Caching** — In-memory session cache (10-min TTL) + disk project cache (1-hour TTL).
+- **Heuristic Gating** — Skips enhancement for specific prompts, questions, follow-ups, and non-first messages.
+
+---
+
 ## Configuration
 
-Create `.opencode/promptimize.json` (or `opencode-promptimize.json` at project root):
+Create `.opencode/promptimize.json` in your project root:
 
 ```json
 {
   "suggestions": 3,
+  "scanDepth": 5,
+  "maxContextChars": 8000,
   "firstMessageOnly": true,
   "skipIfAlreadySpecific": true,
-  "scanDepth": 5,
-  "qdrant": {
-    "enabled": "auto",
-    "url": "http://localhost:6333"
-  }
+  "interactivePicker": false,
+  "qdrant": { "enabled": "auto", "url": "http://localhost:6333" }
 }
 ```
 
-| Option | Default | Description |
-|---|---|---|
-| `suggestions` | `3` | Number of refined prompts to generate (1–10) |
-| `firstMessageOnly` | `true` | Only enhance the first message per session |
-| `skipIfAlreadySpecific` | `true` | Skip if prompt already has file paths / code |
-| `scanDepth` | `5` | Max directory depth for file-tree scan |
-| `maxFileSize` | `50000` | Max file size (bytes) to read for context |
-| `qdrant.enabled` | `"auto"` | `"auto"` \| `"always"` \| `"never"` |
-| `qdrant.url` | `"http://localhost:6333"` | Qdrant server URL |
+All options are optional with sensible defaults. See the **[full configuration reference](docs/configuration.md)** for every option, agent profiles, and focus modes.
 
 ---
 
 ## Qdrant Semantic Search (Optional)
 
-If [Qdrant](https://qdrant.tech) is running locally, the plugin automatically upgrades to semantic search for finding relevant files:
+If [Qdrant](https://qdrant.tech) is running locally, the plugin uses semantic search for finding relevant files. It auto-detects Qdrant on startup and falls back to keyword search if unavailable.
 
 ```bash
-# Start Qdrant with Docker
 docker run -p 6333:6333 qdrant/qdrant
 ```
 
-The plugin auto-detects Qdrant on startup and gracefully falls back to keyword search if it's not available.
-
----
-
-## Project Structure
-
-```
-opencode-promptimize/
-├── src/
-│   ├── index.ts                  # Plugin entry (chat.message hook)
-│   ├── types.ts                  # Config schema + shared types
-│   ├── cache.ts                  # Per-session caching + heuristics
-│   ├── analyzer/
-│   │   ├── file-tree.ts          # Fast file-tree scan
-│   │   ├── key-files.ts          # package.json, README, etc.
-│   │   ├── relevance.ts          # Keyword-based file relevance
-│   │   └── qdrant.ts             # Optional Qdrant semantic search
-│   └── prompter/
-│       ├── context-builder.ts    # Assembles LLM-friendly context
-│       └── suggest.ts            # Generates refined prompts via LLM
-├── src/index.test.ts             # Unit tests
-├── opencode.json                 # Example config
-├── opencode-promptimize.json     # Example plugin config
-└── package.json
-```
+See the **[architecture docs](docs/architecture.md#qdrant-integration)** for details.
 
 ---
 
 ## Development
 
 ```bash
-# Install dependencies
-bun install
-
-# Build
-bun run build
-
-# Watch mode
-bun run dev
-
-# Run tests
-bun test
-
-# Type check
-bun run typecheck
+bun install        # Install dependencies
+bun run build      # Build
+bun run dev        # Watch mode
+bun test           # Run tests
+bun run typecheck  # Type check
 ```
 
-### Local testing
-
-```bash
-# Build the plugin
-bun run build
-
-# Link locally
-bun link
-
-# In your project
-bun link opencode-promptimize
-```
-
-Add to your project's `opencode.json`:
-```json
-{
-  "plugin": ["opencode-promptimize"]
-}
-```
+See **[Contributing Guide](docs/contributing.md)** for local testing, project structure, and roadmap.
 
 ---
 
 ## How it works
 
 ```
-User types initial prompt
-         │
-         ▼
-chat.message hook fires
-         │
-         ▼
-Should we enhance? ──No──▶ Pass through unchanged
-         │
-        Yes
-         │
-         ▼
- Codebase already cached?
-    ├── Yes ──▶ Load cached context
-    └── No  ──▶ Scan file-tree + read key files
-                    │
-                    ▼
-              Qdrant available?
-              ├── Yes ──▶ Semantic search for relevant files
-              └── No  ──▶ Keyword search for relevant files
-                              │
-                              ▼
-                    Build context snapshot
-                              │
-                              ▼
-                    Call LLM: generate N refined prompts
-                              │
-                              ▼
-                    Inject suggestions + original request
+User types prompt → chat.message hook → heuristic gating → cache check
+→ file-tree scan + key-files read → find relevant files
+→ generate suggestions (template-based, no LLM) → inject into prompt
+→ LLM sees enriched, codebase-aware context
 ```
 
----
-
-## Contributing
-
-PRs welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md).
-
-### Phase 2 Roadmap
-
-- [ ] Full Qdrant indexing with fastembed embeddings
-- [ ] Persistent index across sessions (keyed by project hash)
-- [ ] Ollama embedding model support
-- [ ] Interactive suggestion picker (if opencode exposes the hook)
-- [ ] Per-language prompt templates
+Full flow diagram in the **[Architecture Docs](docs/architecture.md)**.
 
 ---
 
 ## License
 
-MIT © [Your Name]
+MIT

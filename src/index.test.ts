@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
@@ -26,6 +26,10 @@ describe("file-tree scanner", () => {
       scripts: { "build": "tsc", "test": "bun test" },
     }));
     fs.writeFileSync(path.join(tmpDir, "README.md"), "# test-project\nA test project.");
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it("detects TypeScript files", async () => {
@@ -66,6 +70,10 @@ describe("key-files reader", () => {
       scripts: { "start": "node dist/index.js", "dev": "ts-node src/index.ts" },
     }));
     fs.writeFileSync(path.join(tmpDir, "README.md"), "# my-app\nBuilt with Express and TypeScript.");
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it("reads project name and description from package.json", async () => {
@@ -190,6 +198,10 @@ describe("relevance search", () => {
       path.join(tmpDir, "src", "products.ts"),
       `export interface Product { id: string; name: string; price: number; }`
     );
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it("finds auth-related files for auth prompt", async () => {

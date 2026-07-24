@@ -9,6 +9,10 @@
  * @see https://github.com/YOUR_USERNAME/opencode-promptimize
  */
 
+import type { Plugin, PluginInput } from "@opencode-ai/plugin";
+import { tool } from "@opencode-ai/plugin/tool";
+import type { UserMessage, Part, Event as SdkEvent } from "@opencode-ai/sdk";
+import type { Model as ModelV2 } from "@opencode-ai/sdk/v2";
 import { loadConfig } from "./types";
 import { scanFileTree } from "./analyzer/file-tree";
 import { readKeyFiles } from "./analyzer/key-files";
@@ -19,21 +23,25 @@ import {
   collectionName,
 } from "./analyzer/qdrant";
 import { summarizeContext } from "./prompter/context-builder";
-import { generateSuggestions, createLLMClient } from "./prompter/suggest";
+import { generateSuggestions } from "./prompter/suggest";
 import {
   getCachedContext,
   setCachedContext,
   shouldEnhancePrompt,
   getMessageCount,
   invalidateSession,
+  getProjectCache,
+  setProjectCache,
+  setLastSuggestions,
+  getLastSuggestions,
 } from "./cache";
-import type { CodebaseContext, PluginConfig } from "./types";
+import type { CodebaseContext, PluginConfig, FiletreeSummary, KeyFileSummary } from "./types";
 
 // ---------------------------------------------------------------------------
 // Plugin entry point
 // ---------------------------------------------------------------------------
 
-export default async (ctx: OpencodePluginContext) => {
+const plugin: Plugin = async (ctx: PluginInput) => {
   const projectRoot = ctx.directory ?? process.cwd();
   const config: PluginConfig = loadConfig(projectRoot);
 
@@ -44,16 +52,20 @@ export default async (ctx: OpencodePluginContext) => {
     // chat.message — main intercept hook
     // -------------------------------------------------------------------------
     "chat.message": async (
-      { sessionId }: { sessionId: string },
-      message: ChatMessage
+      input: {
+        sessionID: string;
+        agent?: string;
+        model?: { providerID: string; modelID: string };
+        messageID?: string;
+        variant?: string;
+      },
+      output: { message: UserMessage; parts: Part[] }
     ) => {
       // Only act on user messages
-      if (message.role !== "user") return;
+      if (output.message.role !== "user") return;
 
-      const userContent =
-        typeof message.content === "string"
-          ? message.content
-          : extractTextContent(message.content);
+      const sessionId = input.sessionID;
+      const userContent = extractTextFromParts(output.parts);
 
       if (!userContent) return;
 
@@ -95,34 +107,89 @@ export default async (ctx: OpencodePluginContext) => {
         );
 
         // ---------------------------------------------------------------
-        // 2. Generate suggestions
+        // 2. Fetch recent conversation history for better suggestions
         // ---------------------------------------------------------------
-        const llmClient = createLLMClient(ctx.client);
+        let recentHistory: string[] = [];
+        try {
+          const resp = await ctx.client.session.messages({
+            path: { id: sessionId },
+            query: { limit: 10 },
+          });
+          if (resp.data && Array.isArray(resp.data)) {
+            let totalChars = 0;
+            const MAX_HISTORY_CHARS = 2000;
+            recentHistory = resp.data
+              .filter(
+                (m: any) =>
+                  m.info?.role === "user" || m.info?.role === "assistant"
+              )
+              .slice(-5)
+              .reduce<string[]>((acc, m: any) => {
+                const role = m.info?.role ?? "unknown";
+                const text = (m.parts ?? [])
+                  .filter(
+                    (p: any) => p.type === "text" && typeof p.text === "string"
+                  )
+                  .map((p: any) => p.text)
+                  .join("\n");
+                if (text && totalChars + text.length < MAX_HISTORY_CHARS) {
+                  totalChars += text.length;
+                  acc.push(`[${role}]: ${text}`);
+                }
+                return acc;
+              }, []);
+          }
+        } catch {
+          // History unavailable — proceed without it
+        }
+
+        // ---------------------------------------------------------------
+        // 3. Generate suggestions
+        // ---------------------------------------------------------------
+        const agentProfile: { maxSuggestions?: number; focus?: string } | undefined = input.agent
+          ? config.agentProfiles[input.agent] as { maxSuggestions?: number; focus?: string } | undefined
+          : undefined;
+
         const result = await generateSuggestions(
           userContent,
           codebaseCtx,
-          llmClient,
-          config.suggestions
+          config.suggestions,
+          recentHistory,
+          agentProfile
         );
 
         if (result.suggestions.length === 0) return;
 
-        // ---------------------------------------------------------------
-        // 3. Format and prepend suggestions to the conversation
-        //    (injected as an assistant message before the user's turn)
-        // ---------------------------------------------------------------
-        const suggestionBlock = formatSuggestions(result.suggestions, userContent);
+        // Cache suggestions for the interactive picker tool
+        setLastSuggestions(sessionId, result.suggestions);
 
-        // Inject via the message.content (prepend to current message)
-        // This appends the codebase-aware suggestions as context for the LLM
-        const enrichedContent = `${suggestionBlock}\n\n---\n\n**Original request:**\n${userContent}`;
-
-        if (typeof message.content === "string") {
-          message.content = enrichedContent;
+        // ---------------------------------------------------------------
+        // 4. Format and prepend suggestions to the user's message
+        //    (enriched context is injected into the user's content before LLM processing)
+        // ---------------------------------------------------------------
+        if (config.interactivePicker) {
+          // Interactive mode: inject a compact prompt that references the pick tool
+          const agentLabel = input.agent ? ` (agent: ${input.agent})` : "";
+          const pickPrompt = `> 🎯 **opencode-promptimize**${agentLabel} — Found ${result.suggestions.length} suggestion(s) for your prompt.\n> Use the \`promptimize.pick\` tool to select one (1-${result.suggestions.length}), or proceed with your original request.\n>\n${result.suggestions.map((s, i) => `> ${i + 1}. **${s.title}** — ${s.rationale}`).join("\n")}\n\n---\n*Use \`promptimize.pick\` with a choice number, or continue with your original request.*`;
+          injectIntoParts(output.parts, pickPrompt);
         } else {
-          // Handle multi-part content (text blocks)
-          injectIntoContentParts(message.content, enrichedContent);
+          const suggestionBlock = formatSuggestions(result.suggestions, input.agent);
+          injectIntoParts(output.parts, suggestionBlock);
         }
+
+        // ---------------------------------------------------------------
+        // 5. Show TUI toast notification (non-critical)
+        // ---------------------------------------------------------------
+        try {
+          await ctx.client.tui.showToast({
+            body: {
+              title: "opencode-promptimize",
+              message: `${result.suggestions.length} suggestion(s) injected`,
+              variant: "info",
+              duration: 3000,
+            },
+          });
+        } catch { /* toast is non-critical */ }
       } catch (e) {
         console.error("[opencode-promptimize] Error during enhancement:", e);
         // Fail silently — original message passes through unchanged
@@ -130,15 +197,106 @@ export default async (ctx: OpencodePluginContext) => {
     },
 
     // -------------------------------------------------------------------------
-    // session.created — clean up cache on new sessions
+    // event — clean up cache on session deletion
     // -------------------------------------------------------------------------
-    event: ({ event }: { event: { type: string; sessionId?: string } }) => {
-      if (event.type === "session.deleted" && event.sessionId) {
-        invalidateSession(event.sessionId);
+    event: async (input: { event: SdkEvent }) => {
+      if (input.event.type === "session.deleted") {
+        // The SDK's Event union should narrow to EventSessionDeleted here, but
+        // TS inference across large discriminated unions can be fragile. Use a
+        // safe cast to access the nested properties.
+        const evt = input.event as { type: string; properties?: { info?: { id?: string } } };
+        if (evt.properties?.info?.id) {
+          invalidateSession(evt.properties.info.id);
+        }
       }
+    },
+
+    // -------------------------------------------------------------------------
+    // experimental.provider.small_model — wire up suggestionModel config
+    // -------------------------------------------------------------------------
+    "experimental.provider.small_model": async (_input, output) => {
+      if (config.suggestionModel) {
+        // Parse "provider/model" format (e.g. "anthropic/claude-haiku-3")
+        const [providerID, modelID] = config.suggestionModel.split("/");
+        if (providerID && modelID) {
+          // The hook expects a full ModelV2, but the runtime resolves the
+          // complete model object from providerID + modelID. We provide the
+          // identifying fields and let the system fill in the rest.
+          output.model = { id: modelID, name: modelID, providerID } as ModelV2;
+        }
+      }
+    },
+
+    // -------------------------------------------------------------------------
+    // shell.env — inject environment variables into shell commands
+    // -------------------------------------------------------------------------
+    "shell.env": async (input, output) => {
+      output.env["PROMPTIMIZE_PROJECT_ROOT"] = projectRoot;
+      output.env["PROMPTIMIZE_SESSION_ID"] = input.sessionID ?? "";
+    },
+
+    // -------------------------------------------------------------------------
+    // experimental.session.compacting — inject project summary into compacted context
+    // -------------------------------------------------------------------------
+    "experimental.session.compacting": async (input, output) => {
+      // Get or build project context for the compacted session
+      const cached = getCachedContext(input.sessionID);
+      const fallback = getProjectCache(projectRoot);
+      if (cached) {
+        // Full CodebaseContext available — use directly
+        const summary = "Project: " + projectRoot + "\n" + summarizeContext(cached);
+        output.context.unshift(summary);
+      } else if (fallback) {
+        // Only filetree + keyFiles available — build a minimal CodebaseContext
+        const minimalCtx: CodebaseContext = {
+          projectRoot,
+          filetree: fallback.filetree,
+          keyFiles: fallback.keyFiles,
+          relevantFiles: [],
+          indexedAt: Date.now(),
+        };
+        const summary = "Project: " + projectRoot + "\n" + summarizeContext(minimalCtx);
+        output.context.unshift(summary);
+      }
+    },
+
+    // -------------------------------------------------------------------------
+    // tool — custom promptimize tool for codebase scanning
+    // -------------------------------------------------------------------------
+    tool: {
+      promptimize: tool({
+        description:
+          "Scan the current project codebase and return a summary of the project structure, key files, and relevant context. Use this to understand the project before making changes.",
+        args: {},
+        execute: async (_args, _context) => {
+          const filetree = scanFileTree({ projectRoot, maxDepth: config.scanDepth });
+          const keyFiles = readKeyFiles(projectRoot, config.maxFileSize, config.maxContextChars);
+          const [ft, kf] = await Promise.all([filetree, keyFiles]);
+          const summary = buildSummaryString(ft, kf);
+          return summary;
+        },
+      }),
+      "promptimize.pick": tool({
+        description:
+          "Select a specific prompt suggestion by number (1-N). Use after opencode-promptimize presents suggestions.",
+        args: { choice: tool.schema.number().describe("The suggestion number to select (1-indexed)") },
+        execute: async (args, context) => {
+          const suggestions = getLastSuggestions(context.sessionID);
+          if (!suggestions || suggestions.length === 0) {
+            return "No suggestions available. Run the prompt first.";
+          }
+          if (typeof args.choice !== "number" || args.choice < 1 || args.choice > suggestions.length) {
+            return `Invalid choice. Available: 1-${suggestions.length}`;
+          }
+          const selected = suggestions[args.choice - 1]!;
+          return `Selected suggestion #${args.choice}: **${selected.title}**\n\n${selected.prompt}\n\n*Use this refined prompt to guide your implementation.*`;
+        },
+      }),
     },
   };
 };
+
+export default plugin;
 
 // ---------------------------------------------------------------------------
 // Codebase analysis pipeline
@@ -150,11 +308,24 @@ async function buildCodebaseContext(
   config: PluginConfig,
   _sessionId: string
 ): Promise<CodebaseContext> {
-  // Run file-tree scan and key-file reads in parallel
-  const [filetree, keyFiles] = await Promise.all([
-    scanFileTree({ projectRoot, maxDepth: config.scanDepth }),
-    readKeyFiles(projectRoot, config.maxFileSize, config.maxContextChars),
-  ]);
+  // Check project-level disk cache first (survives restarts, 1-hour TTL)
+  let filetree: FiletreeSummary;
+  let keyFiles: KeyFileSummary;
+
+  const cached = getProjectCache(projectRoot);
+  if (cached) {
+    filetree = cached.filetree;
+    keyFiles = cached.keyFiles;
+    console.log("[opencode-promptimize] Loaded from project cache");
+  } else {
+    // Run file-tree scan and key-file reads in parallel
+    [filetree, keyFiles] = await Promise.all([
+      scanFileTree({ projectRoot, maxDepth: config.scanDepth }),
+      readKeyFiles(projectRoot, config.maxFileSize, config.maxContextChars),
+    ]);
+    // Persist to disk for next startup
+    setProjectCache(projectRoot, filetree, keyFiles);
+  }
 
   // Find relevant files (keyword + optional Qdrant)
   const relevantFiles = await findRelevantFilesWithFallback(
@@ -208,10 +379,11 @@ async function findRelevantFilesWithFallback(
 
 function formatSuggestions(
   suggestions: Array<{ title: string; prompt: string; rationale: string }>,
-  originalPrompt: string
+  agentName?: string
 ): string {
+  const agentLabel = agentName ? ` (agent: ${agentName})` : "";
   const lines: string[] = [
-    `> 🎯 **opencode-promptimize** — Here are ${suggestions.length} refined, codebase-aware prompts based on your request:`,
+    `> 🎯 **opencode-promptimize**${agentLabel} — Here are ${suggestions.length} refined, codebase-aware prompts based on your request:`,
     "",
   ];
 
@@ -229,64 +401,113 @@ function formatSuggestions(
   return lines.join("\n");
 }
 
-function extractTextContent(
-  content: ContentPart[] | string
+/**
+ * Extract user text content from a parts array (SDK-style).
+ * Returns the concatenated text of all TextPart entries, joined by newlines.
+ */
+function extractTextFromParts(
+  parts: Part[]
 ): string {
-  if (typeof content === "string") return content;
-  return content
-    .filter((p): p is TextPart => p.type === "text")
-    .map(p => p.text)
-    .join(" ");
+  return parts
+    .filter((p): p is Part & { type: "text"; text: string } => p.type === "text" && typeof (p as any).text === "string")
+    .map((p) => (p as { text: string }).text)
+    .join("\n");
 }
 
-function injectIntoContentParts(
-  content: ContentPart[],
+/**
+ * Inject enriched text into a parts array (SDK-style).
+ * Always unshifts a new synthetic TextPart, preserving the original user text.
+ */
+function injectIntoParts(
+  parts: Part[],
   enrichedText: string
 ): void {
-  const firstTextIdx = content.findIndex(p => p.type === "text");
-  if (firstTextIdx >= 0) {
-    (content[firstTextIdx] as TextPart).text = enrichedText;
-  } else {
-    content.unshift({ type: "text", text: enrichedText });
+  const ref = parts[0] ?? { id: "", sessionID: "", messageID: "" };
+  parts.unshift({
+    id: `promptimize-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+    sessionID: ref.sessionID,
+    messageID: ref.messageID,
+    type: "text",
+    text: enrichedText,
+    synthetic: true,
+  } as Part);
+}
+
+// ---------------------------------------------------------------------------
+// buildSummaryString — produces a human-readable summary for the tool output
+// ---------------------------------------------------------------------------
+
+function buildSummaryString(
+  ft: FiletreeSummary,
+  kf: KeyFileSummary
+): string {
+  const lines: string[] = [];
+
+  // Project identity
+  const name = kf.projectName ?? "unknown project";
+  const desc = kf.projectDescription ?? "";
+  lines.push(`# ${name}`);
+  if (desc) lines.push(`> ${desc}`);
+  lines.push("");
+
+  // File-tree overview
+  lines.push("## Project Structure");
+  lines.push(`- Total files: ${ft.totalFiles}`);
+  lines.push(`- Total directories: ${ft.totalDirs}`);
+  if (ft.topDirs.length > 0) {
+    lines.push(`- Top-level directories: ${ft.topDirs.join(", ")}`);
   }
-}
+  if (ft.languageStats.length > 0) {
+    const langSummary = ft.languageStats
+      .slice(0, 8)
+      .map((l) => `${l.language} (${l.count})`)
+      .join(", ");
+    lines.push(`- Languages: ${langSummary}`);
+  }
+  lines.push("");
 
-// ---------------------------------------------------------------------------
-// Type stubs for opencode plugin context
-// (Real types come from @opencode-ai/plugin)
-// ---------------------------------------------------------------------------
+  // Tech stack & dependencies
+  if (kf.techStack.length > 0) {
+    lines.push("## Tech Stack");
+    lines.push(kf.techStack.join(", "));
+    lines.push("");
+  }
 
-interface TextPart {
-  type: "text";
-  text: string;
-}
+  if (kf.dependencies.length > 0) {
+    lines.push("## Key Dependencies");
+    lines.push(kf.dependencies.slice(0, 20).join(", "));
+    lines.push("");
+  }
 
-type ContentPart = TextPart | { type: string; [key: string]: unknown };
+  if (kf.devDependencies.length > 0) {
+    lines.push("## Dev Dependencies");
+    lines.push(kf.devDependencies.slice(0, 20).join(", "));
+    lines.push("");
+  }
 
-interface ChatMessage {
-  role: "user" | "assistant" | "system" | "tool";
-  content: string | ContentPart[];
-}
+  // Scripts
+  if (Object.keys(kf.scripts).length > 0) {
+    lines.push("## Scripts");
+    for (const [script, cmd] of Object.entries(kf.scripts)) {
+      lines.push(`- \`${script}\`: ${cmd}`);
+    }
+    lines.push("");
+  }
 
-interface OpencodePluginContext {
-  /** Current project metadata */
-  project: {
-    root: string;
-    name?: string;
-  };
-  /** OpenCode SDK client (used to call the LLM) */
-  client: {
-    chat(opts: {
-      system?: string;
-      messages: Array<{ role: string; content: string }>;
-      temperature?: number;
-      max_tokens?: number;
-    }): Promise<unknown>;
-  };
-  /** Bun shell API */
-  $: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<{ stdout: string; stderr: string }>;
-  /** Current working directory */
-  directory: string;
-  /** Git worktree path */
-  worktree?: string;
+  // Key file excerpts (truncated)
+  const excerptKeys = Object.keys(kf.rawExcerpts);
+  if (excerptKeys.length > 0) {
+    lines.push("## Key File Excerpts");
+    for (const filePath of excerptKeys) {
+      const excerpt = kf.rawExcerpts[filePath];
+      if (!excerpt) continue;
+      lines.push(`### ${filePath}`);
+      lines.push("```");
+      lines.push(excerpt.length > 1000 ? excerpt.slice(0, 1000) + "\n...(truncated)" : excerpt);
+      lines.push("```");
+      lines.push("");
+    }
+  }
+
+  return lines.join("\n");
 }

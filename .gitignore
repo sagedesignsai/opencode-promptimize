@@ -4,3 +4,5 @@ dist/
 .env
 .env.local
 bun.lockb
+.slim/deepwork/
+.promptimize-cache.json

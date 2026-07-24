@@ -1,201 +1,106 @@
-import type { CodebaseContext, PromptSuggestion, SuggestionResult } from "../types";
-import { buildContextString } from "./context-builder";
+import type { CodebaseContext, PromptSuggestion, SuggestionResult, PluginConfig } from "../types";
 
 // ---------------------------------------------------------------------------
-// Prompt engineering system prompt
-// ---------------------------------------------------------------------------
-
-const SYSTEM_PROMPT = `You are an expert AI prompt engineer specialising in autonomous coding agent prompts. 
-Your task is to analyse a codebase context and a user's initial (often vague) intent, then generate highly specific, actionable prompts that will help an AI coding agent execute the task precisely.
-
-RULES for generated prompts:
-1. Reference ACTUAL file paths, function names, and module names from the codebase context
-2. Specify the exact scope: what to modify, what NOT to touch
-3. Include relevant technical constraints (framework, patterns, conventions visible in the code)
-4. Be specific enough that the agent can work autonomously without clarifying questions
-5. Each prompt should represent a distinct approach or interpretation of the user's intent
-6. Keep each prompt concise but complete (2-5 sentences)
-7. Never invent file paths or APIs that aren't in the context — say "in the relevant file" if unsure
-
-OUTPUT FORMAT (JSON only, no markdown):
-{
-  "suggestions": [
-    {
-      "title": "Short title (max 8 words)",
-      "prompt": "The complete, refined prompt text",
-      "rationale": "Why this interpretation of the user's intent (1 sentence)"
-    }
-  ]
-}`;
-
-// ---------------------------------------------------------------------------
-// Suggestion generator
+// Template-based suggestion generator
 // ---------------------------------------------------------------------------
 
 /**
- * Calls the opencode LLM client to generate N refined, codebase-aware prompts
- * based on the user's original intent and the codebase context.
+ * Generates N refined, codebase-aware prompts based on the user's original
+ * intent and the codebase context. Uses template heuristics rather than LLM
+ * calls, keeping the plugin self-contained and avoiding non-existent SDK APIs.
  */
 export async function generateSuggestions(
   userPrompt: string,
   codebaseCtx: CodebaseContext,
-  client: LLMClient,
-  suggestionCount: number
+  suggestionCount: number,
+  recentHistory?: string[],
+  agentProfile?: { maxSuggestions?: number; focus?: string }
 ): Promise<SuggestionResult> {
-  const contextStr = buildContextString(codebaseCtx);
+  // Use agent profile maxSuggestions to cap, falling back to config value
+  const effectiveCount = agentProfile?.maxSuggestions ?? suggestionCount ?? 3;
 
-  const userMessage = `CODEBASE CONTEXT:
-${contextStr}
-
-USER'S ORIGINAL PROMPT:
-"${userPrompt}"
-
-Generate exactly ${suggestionCount} refined, specific prompts for this codebase. Return JSON only.`;
-
-  try {
-    const response = await client.complete({
-      system: SYSTEM_PROMPT,
-      messages: [{ role: "user", content: userMessage }],
-      temperature: 0.4,
-      maxTokens: 1500,
-    });
-
-    const parsed = parseResponse(response);
-    return {
-      suggestions: parsed.slice(0, suggestionCount),
-      context: codebaseCtx,
-    };
-  } catch (e) {
-    console.error("[opencode-promptimize] LLM call failed:", e);
-    // Return a graceful fallback
-    return {
-      suggestions: [buildFallbackSuggestion(userPrompt, codebaseCtx)],
-      context: codebaseCtx,
-    };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Response parsing
-// ---------------------------------------------------------------------------
-
-function parseResponse(raw: string): PromptSuggestion[] {
-  // Strip markdown code fences if present
-  const cleaned = raw
-    .replace(/^```(?:json)?\s*/m, "")
-    .replace(/\s*```\s*$/m, "")
-    .trim();
-
-  try {
-    const parsed = JSON.parse(cleaned);
-    if (Array.isArray(parsed.suggestions)) {
-      return parsed.suggestions.filter(isValidSuggestion);
-    }
-  } catch {
-    // Try to extract JSON object from surrounding text
-    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (Array.isArray(parsed.suggestions)) {
-          return parsed.suggestions.filter(isValidSuggestion);
-        }
-      } catch { /* fall through */ }
-    }
-  }
-
-  console.warn("[opencode-promptimize] Could not parse LLM response as JSON");
-  return [];
-}
-
-function isValidSuggestion(s: unknown): s is PromptSuggestion {
-  return (
-    typeof s === "object" &&
-    s !== null &&
-    typeof (s as PromptSuggestion).title === "string" &&
-    typeof (s as PromptSuggestion).prompt === "string" &&
-    typeof (s as PromptSuggestion).rationale === "string"
+  const suggestions = generateTemplateSuggestions(
+    userPrompt,
+    codebaseCtx,
+    effectiveCount,
+    agentProfile?.focus
   );
+  return { suggestions, context: codebaseCtx };
 }
 
-function buildFallbackSuggestion(
+// ---------------------------------------------------------------------------
+// Template suggestion engine
+// ---------------------------------------------------------------------------
+
+function generateTemplateSuggestions(
   userPrompt: string,
-  ctx: CodebaseContext
-): PromptSuggestion {
+  ctx: CodebaseContext,
+  count: number,
+  focus?: string
+): PromptSuggestion[] {
   const name = ctx.keyFiles.projectName ?? "the project";
-  const stack = ctx.keyFiles.techStack.slice(0, 2).join(" and ") || "the existing stack";
-  return {
-    title: "Original prompt with context",
-    prompt: `In ${name} (${stack}): ${userPrompt}. Follow the existing code patterns and conventions in the repository. Ensure changes are consistent with the project structure.`,
-    rationale: "Fallback: original prompt enriched with basic project context",
-  };
-}
+  const stack =
+    ctx.keyFiles.techStack.slice(0, 3).join(", ") || "the existing tech stack";
+  const relevantPaths = ctx.relevantFiles.slice(0, 5).map((f) => f.path);
+  const topDirs = ctx.filetree.topDirs.slice(0, 4).join(", ");
 
-// ---------------------------------------------------------------------------
-// LLM client interface (opencode SDK abstraction)
-// ---------------------------------------------------------------------------
+  // Build a focus prefix hint based on agent profile
+  const focusHint = getFocusHint(focus);
 
-export interface LLMMessage {
-  role: "user" | "assistant" | "system";
-  content: string;
-}
+  const suggestions: PromptSuggestion[] = [];
 
-export interface LLMCompleteOptions {
-  system?: string;
-  messages: LLMMessage[];
-  temperature?: number;
-  maxTokens?: number;
-}
+  // Truncate user prompt for titles to avoid absurdly long labels
+  const shortPrompt = userPrompt.length > 50 ? userPrompt.slice(0, 47) + "..." : userPrompt;
 
-export interface LLMClient {
-  complete(opts: LLMCompleteOptions): Promise<string>;
+  // Suggestion 1: Context-enriched original prompt
+  suggestions.push({
+    title: `${shortPrompt} with codebase context`,
+    prompt: `${focusHint}In ${name} (${stack}): ${userPrompt}. Follow existing patterns in the codebase${
+      relevantPaths.length > 0
+        ? `. Key files: ${relevantPaths.join(", ")}`
+        : ""
+    }. Ensure changes are consistent with the project structure and conventions.`,
+    rationale: `Enriches your request with ${name}'s tech stack and relevant file paths`,
+  });
+
+  // Suggestion 2: Targeted approach using relevant files
+  if (relevantPaths.length > 0) {
+    suggestions.push({
+      title: `Targeted ${shortPrompt}`,
+      prompt: `${focusHint}${userPrompt} in ${name}. Focus on these files: ${relevantPaths.join(
+        ", "
+      )}. Use the existing patterns visible in these files. Do not modify files outside this scope unless absolutely necessary.`,
+      rationale: `Focuses on the ${relevantPaths.length} most relevant files for your request`,
+    });
+  }
+
+  // Suggestion 3: Architecture-aware approach
+  const topDirsHint = topDirs ? `(top dirs: ${topDirs})` : "";
+  suggestions.push({
+    title: `${shortPrompt} (architecture-first)`,
+    prompt: `${focusHint}Before implementing "${userPrompt}" in ${name} (${stack}), first review the project structure${topDirsHint ? " " + topDirsHint : ""} and existing conventions. Then implement changes that fit naturally into the codebase architecture. List any files you plan to modify before proceeding.`,
+    rationale:
+      "Promotes architectural consistency by reviewing structure before changes",
+  });
+
+  return suggestions.slice(0, count);
 }
 
 /**
- * Creates an LLM client wrapper around the opencode SDK client.
- * OpenCode exposes the current model/provider through ctx.client.
+ * Returns a framing hint string based on the agent focus profile.
+ * Appended to the beginning of suggestion prompts.
  */
-export function createLLMClient(opencodeClient: OpencodeClient): LLMClient {
-  return {
-    async complete(opts: LLMCompleteOptions): Promise<string> {
-      try {
-        const chatOpts: {
-          system?: string;
-          messages: LLMMessage[];
-          temperature?: number;
-          max_tokens?: number;
-        } = {
-          messages: opts.messages,
-          temperature: opts.temperature ?? 0.4,
-          max_tokens: opts.maxTokens ?? 1500,
-        };
-
-        if (opts.system !== undefined) {
-          chatOpts.system = opts.system;
-        }
-
-        const rawResult = await opencodeClient.chat(chatOpts);
-        const result = rawResult as any;
-
-        if (typeof result === "string") return result;
-        if (result?.content) return result.content;
-        if (result?.choices?.[0]?.message?.content) {
-          return result.choices[0].message.content;
-        }
-        throw new Error("Unexpected response shape from opencode client");
-      } catch (e) {
-        throw new Error(`LLM completion failed: ${e}`);
-      }
-    },
-  };
-}
-
-// Minimal type for the opencode SDK client
-interface OpencodeClient {
-  chat(opts: {
-    system?: string;
-    messages: LLMMessage[];
-    temperature?: number;
-    max_tokens?: number;
-  }): Promise<unknown>;
+function getFocusHint(focus?: string): string {
+  switch (focus) {
+    case "implementation":
+      return "[Focus: precise, step-by-step implementation] ";
+    case "review":
+      return "[Focus: code quality, correctness, and edge cases] ";
+    case "architecture":
+      return "[Focus: system design, patterns, and scalability] ";
+    case "exploration":
+      return "[Focus: understanding the broader codebase and trade-offs] ";
+    default:
+      return "";
+  }
 }

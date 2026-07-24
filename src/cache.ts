@@ -1,4 +1,7 @@
-import type { CodebaseContext, PluginConfig } from "./types.ts";
+import type { CodebaseContext, PluginConfig, FiletreeSummary, KeyFileSummary } from "./types.ts";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { createHash } from "node:crypto";
 
 // ---------------------------------------------------------------------------
 // Per-session cache for codebase context
@@ -45,6 +48,76 @@ export function invalidateSession(sessionId: string): void {
 
 export function clearAllCache(): void {
   sessionCache.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Project-level disk cache for codebase analysis (survives restarts)
+// Stores filetree + keyFiles keyed by project root, persisted to disk.
+// ---------------------------------------------------------------------------
+
+interface ProjectCacheEntry {
+  filetree: FiletreeSummary;
+  keyFiles: KeyFileSummary;
+  indexedAt: number;
+}
+
+/** 1-hour TTL for project cache */
+const PROJECT_TTL_MS = 60 * 60 * 1000;
+
+function getProjectCachePath(projectRoot: string): string {
+  return path.join(projectRoot, ".promptimize-cache.json");
+}
+
+export function getProjectCache(
+  projectRoot: string
+): { filetree: FiletreeSummary; keyFiles: KeyFileSummary } | null {
+  const cachePath = getProjectCachePath(projectRoot);
+  try {
+    if (!fs.existsSync(cachePath)) return null;
+    const raw = fs.readFileSync(cachePath, "utf-8");
+    const entry: ProjectCacheEntry = JSON.parse(raw);
+    if (Date.now() - entry.indexedAt > PROJECT_TTL_MS) {
+      try { fs.unlinkSync(cachePath); } catch { /* ignore */ }
+      return null;
+    }
+    return { filetree: entry.filetree, keyFiles: entry.keyFiles };
+  } catch {
+    return null;
+  }
+}
+
+export function setProjectCache(
+  projectRoot: string,
+  filetree: FiletreeSummary,
+  keyFiles: KeyFileSummary
+): void {
+  const cachePath = getProjectCachePath(projectRoot);
+  const entry: ProjectCacheEntry = { filetree, keyFiles, indexedAt: Date.now() };
+  try {
+    fs.writeFileSync(cachePath, JSON.stringify(entry, null, 2), "utf-8");
+  } catch (e) {
+    console.warn("[opencode-promptimize] Failed to write project cache:", e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// In-memory cache for last-generated suggestions (per session)
+// Used by the interactive picker tool
+// ---------------------------------------------------------------------------
+
+const suggestionsCache = new Map<string, Array<{ title: string; prompt: string; rationale: string }>>();
+
+export function setLastSuggestions(
+  sessionId: string,
+  suggestions: Array<{ title: string; prompt: string; rationale: string }>
+): void {
+  suggestionsCache.set(sessionId, suggestions);
+}
+
+export function getLastSuggestions(
+  sessionId: string
+): Array<{ title: string; prompt: string; rationale: string }> | undefined {
+  return suggestionsCache.get(sessionId);
 }
 
 // ---------------------------------------------------------------------------

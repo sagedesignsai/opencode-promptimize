@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { QdrantConfig, RelevantFile } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -118,10 +119,6 @@ export async function queryQdrant(
  * Derive a deterministic collection name from the project root path.
  */
 export function collectionName(prefix: string, projectRoot: string): string {
-  // Simple hash of the path
-  let hash = 0;
-  for (let i = 0; i < projectRoot.length; i++) {
-    hash = ((hash << 5) - hash + projectRoot.charCodeAt(i)) >>> 0;
-  }
-  return `${prefix}-${hash.toString(16)}`;
+  const hash = createHash("sha256").update(projectRoot).digest("hex").slice(0, 16);
+  return `${prefix}-${hash}`;
 }

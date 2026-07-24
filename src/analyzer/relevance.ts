@@ -20,7 +20,8 @@ export async function findRelevantFiles(
 
   const results: Array<{ file: RelevantFile; score: number }> = [];
 
-  await searchDirectory(projectRoot, projectRoot, keywords, results, 0, 4);
+  const gitignorePatterns = loadGitignorePatterns(projectRoot);
+  await searchDirectory(projectRoot, projectRoot, keywords, results, 0, 4, gitignorePatterns);
 
   results.sort((a, b) => b.score - a.score);
   return results.slice(0, maxFiles).map(r => r.file);
@@ -70,6 +71,38 @@ function extractKeywords(prompt: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
+// .gitignore support (mirrors file-tree.ts)
+// ---------------------------------------------------------------------------
+
+function loadGitignorePatterns(projectRoot: string): RegExp[] {
+  const gitignorePath = path.join(projectRoot, ".gitignore");
+  if (!fs.existsSync(gitignorePath)) return [];
+
+  try {
+    const content = fs.readFileSync(gitignorePath, "utf-8");
+    return content
+      .split("\n")
+      .map(line => line.trim())
+      .filter(line => line && !line.startsWith("#"))
+      .map(pattern => {
+        // Convert glob to loose regex
+        const escaped = pattern
+          .replace(/\./g, "\\.")
+          .replace(/\*\*/g, ".*")
+          .replace(/\*/g, "[^/]*")
+          .replace(/\?/g, "[^/]");
+        return new RegExp(escaped);
+      });
+  } catch {
+    return [];
+  }
+}
+
+function isGitignored(relPath: string, patterns: RegExp[]): boolean {
+  return patterns.some(p => p.test(relPath));
+}
+
+// ---------------------------------------------------------------------------
 // Directory walker
 // ---------------------------------------------------------------------------
 
@@ -91,7 +124,8 @@ async function searchDirectory(
   keywords: string[],
   results: Array<{ file: RelevantFile; score: number }>,
   depth: number,
-  maxDepth: number
+  maxDepth: number,
+  gitignorePatterns: RegExp[]
 ): Promise<void> {
   if (depth > maxDepth) return;
 
@@ -107,9 +141,10 @@ async function searchDirectory(
     const relPath = path.relative(rootDir, fullPath);
 
     if (entry.name.startsWith(".")) continue;
+    if (isGitignored(relPath, gitignorePatterns)) continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
-      await searchDirectory(rootDir, fullPath, keywords, results, depth + 1, maxDepth);
+      await searchDirectory(rootDir, fullPath, keywords, results, depth + 1, maxDepth, gitignorePatterns);
     } else if (entry.isFile()) {
       const ext = entry.name.split(".").pop()?.toLowerCase() ?? "";
       if (!CODE_EXTENSIONS.has(ext)) continue;

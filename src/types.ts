@@ -27,6 +27,17 @@ export const PluginConfigSchema = z.object({
   qdrant: QdrantConfigSchema.default({}),
   /** Skip suggestion if user prompt already contains file paths */
   skipIfAlreadySpecific: z.boolean().default(true),
+  /** Model to use for suggestion generation (e.g. "anthropic/claude-haiku-3"). Falls back to current model if not set. */
+  suggestionModel: z.string().optional(),
+  /** Agent-specific profiles that tailor suggestion behavior per agent */
+  agentProfiles: z.record(z.string(), z.object({
+    maxSuggestions: z.number().optional(),
+    focus: z.enum(["implementation", "review", "architecture", "exploration"]).optional(),
+  })).optional().default({}),
+  /** Default max suggestions when no agent profile matches */
+  defaultMaxSuggestions: z.number().optional().default(3),
+  /** When true, inject a compact selection prompt instead of all suggestions, enabling the promptimize.pick tool */
+  interactivePicker: z.boolean().optional().default(false),
 });
 
 export type PluginConfig = z.infer<typeof PluginConfigSchema>;

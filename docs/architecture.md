@@ -75,11 +75,26 @@ LLM sees enriched prompt with codebase-aware suggestions
 ```
 opencode-promptimize/
 ├── src/
-│   ├── index.ts                  # Plugin entry — all hooks (chat.message, event, shell.env,
-│   │                             #   session.compacting, small_model, tools)
+│   ├── index.ts                  # Plugin entry — slim orchestrator (41 lines)
+│   │                             #   wires all hooks and tools together
 │   ├── types.ts                  # Zod config schema + shared types + loadConfig()
 │   ├── cache.ts                  # Session cache (10-min TTL), project disk cache (1-hour TTL),
 │   │                             #   suggestion cache, heuristics (shouldEnhancePrompt)
+│   ├── hooks/                    # One module per SDK hook (factory pattern)
+│   │   ├── chat-message.ts       # Main intercept — analysis, suggestions, injection, toast
+│   │   ├── event.ts              # Session deletion → cache cleanup
+│   │   ├── small-model.ts        # suggestionModel → experimental.provider.small_model
+│   │   ├── shell-env.ts          # PROMPTIMIZE_PROJECT_ROOT, PROMPTIMIZE_SESSION_ID
+│   │   └── session-compacting.ts # Inject project summary after compaction
+│   ├── tools/
+│   │   └── index.ts              # promptimize (scan) + promptimize.pick (select) tools
+│   ├── pipeline/
+│   │   └── index.ts              # buildCodebaseContext, enrichWithRelevantFiles,
+│   │                             #   findRelevantFilesWithFallback
+│   ├── formatting/
+│   │   └── index.ts              # formatSuggestions (markdown), buildSummaryString (tool output)
+│   ├── utils/
+│   │   └── parts.ts              # extractTextFromParts, injectIntoParts (SDK helpers)
 │   ├── analyzer/
 │   │   ├── file-tree.ts          # Recursive depth-limited scan with .gitignore support
 │   │   ├── key-files.ts          # Reads package.json, Cargo.toml, go.mod, pyproject.toml,
@@ -89,14 +104,18 @@ opencode-promptimize/
 │   ├── prompter/
 │   │   ├── context-builder.ts    # Assembles CodebaseContext into a formatted text block
 │   │   └── suggest.ts            # Template-based suggestion engine (no LLM calls)
+│   ├── index.test.ts             # Unit tests
 │   └── assets/
 │       └── images/               # Static brand assets
 ├── docs/                         # Documentation
+│   ├── architecture.md           # This file — flow diagram, file structure, SDK hooks
+│   ├── configuration.md          # Full config reference
+│   ├── features.md               # Feature documentation
+│   └── contributing.md           # Development guide
 ├── assets/
 │   ├── cover.png                 # README cover banner
 │   └── logo.png                  # README logo
-├── dist/                         # Build output (ESM + declarations + sourcemaps)
-├── src/index.test.ts             # Unit tests (file-tree, key-files, context-builder, cache, relevance)
+├── dist/                         # Build output (ESM + sourcemaps)
 ├── opencode.json                 # Example opencode config (loads this plugin)
 ├── opencode-promptimize.json     # Example plugin config
 ├── package.json
